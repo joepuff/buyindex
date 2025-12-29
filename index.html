@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>量化核心交易终端 v5.5 - 自定义端口版</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root { --bg: #080808; --panel: #111; --border: #252525; --up: #00ff88; --down: #ff3344; --accent: #00aaff; }
+        body { background: var(--bg); color: #ddd; font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif; margin: 0; padding: 15px; user-select: none; }
+        .container { display: grid; grid-template-columns: 320px 1fr 420px; gap: 12px; height: 97vh; }
+        .panel { background: var(--panel); border: 1px solid var(--border); padding: 15px; display: flex; flex-direction: column; position: relative; border-radius: 4px; }
+        
+        /* 登录模块 - 增加端口配置 */
+        #login-box { position:fixed; inset:0; background:#000; z-index:1000; display:flex; flex-direction:column; justify-content:center; align-items:center; }
+        .login-card { background: #111; padding: 30px; border: 1px solid #222; border-radius: 8px; box-shadow: 0 0 30px rgba(0,170,255,0.1); width: 320px; }
+        input { background:#000; color:#fff; border:1px solid #333; padding:12px; margin:8px 0; width:100%; outline:none; border-radius: 4px; font-family: monospace; box-sizing: border-box; }
+        input:focus { border-color: var(--accent); }
+        .flex-input { display: flex; gap: 10px; }
+        
+        .header { font-size: 36px; text-align: center; color: var(--up); font-weight: 800; font-family: monospace; }
+        .algo-monitor { background: rgba(255, 51, 68, 0.1); color: var(--down); font-size: 11px; text-align: center; padding: 6px; border: 1px solid rgba(255, 51, 68, 0.2); margin: 5px 0; border-radius: 2px; }
+        .btn-trade { padding: 18px; border: none; cursor: pointer; font-weight: bold; margin: 8px 0; font-size: 18px; border-radius: 4px; transition: 0.2s; color: #000; }
+        .btn-buy { background: var(--up); }
+        .btn-sell { background: var(--down); color: #fff; }
+        .rank-row { display: flex; justify-content: space-between; font-size: 13px; padding: 8px; border-bottom: 1px solid #1a1a1a; }
+        .pos-grid { display: grid; grid-template-columns: 1.2fr 1.2fr 0.8fr 1fr; font-size: 12px; padding: 10px 0; border-bottom: 1px solid #1a1a1a; text-align: right; }
+        ul { list-style: none; padding: 0; margin: 0; overflow-y: auto; flex: 1; }
+        .label-text { color: #555; font-size: 11px; margin-bottom: 2px; margin-top: 5px; }
+    </style>
+</head>
+<body>
+    <div id="login-box">
+        <div class="login-card">
+            <h2 style="color:var(--accent); text-align:center; letter-spacing: 2px; margin-top:0;">节点授权登录</h2>
+            
+            <div class="flex-input">
+                <div style="flex: 3;">
+                    <label class="label-text">服务器地址 (IP)</label>
+                    <input id="server-ip" value="127.0.0.1">
+                </div>
+                <div style="flex: 1.5;">
+                    <label class="label-text">通信端口</label>
+                    <input id="server-port" value="8000">
+                </div>
+            </div>
+            
+            <label class="label-text">账户名称</label>
+            <input id="user" placeholder="USERNAME">
+            
+            <label class="label-text">访问密码</label>
+            <input id="pass" type="password" placeholder="PASSWORD">
+            
+            <button onclick="connect()" style="width:100%; padding:14px; background:var(--accent); border:none; color:#fff; cursor:pointer; font-weight:bold; border-radius:4px; margin-top:10px;">建立安全连接</button>
+            <p style="font-size:10px; color:#444; margin-top:15px; text-align:center;">* 系统支持局域网多用户并发博弈</p>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="panel">
+            <div id="time" class="header">09:30</div>
+            <div class="algo-monitor">掠夺性做市商算法：全量监控中</div>
+            <select id="asset" onchange="switchAsset()" style="background:#000; color:#fff; padding:10px; border:1px solid #333; margin:10px 0;">
+                <option>上证指数</option><option>恒生指数</option><option>纳斯达克</option>
+            </select>
+            <div style="flex:1"><canvas id="chart"></canvas></div>
+            <div style="margin-top:15px"><div id="ranks"></div></div>
+        </div>
+
+        <div class="panel" style="justify-content:center">
+            <div id="last-p" style="font-size:64px; text-align:center; font-family: 'Consolas', monospace; margin-bottom:40px;">---</div>
+            <button class="btn-trade btn-buy" onclick="trade('BUY')">闪电做多 (10手)</button>
+            <button class="btn-trade btn-sell" onclick="trade('SELL')">闪电做空 (10手)</button>
+            <ul id="logs" style="color:#666; font-size:12px; height:180px; margin-top:10px;"></ul>
+        </div>
+
+        <div class="panel">
+            <div style="display:flex; justify-content:space-between; align-items:center">
+                <span id="username" style="color:var(--accent); font-weight:bold;">---</span>
+                <span id="session" style="color:#555; font-size:12px">DAY --</span>
+            </div>
+            <div style="font-size:36px; color:gold; font-weight:bold; margin:20px 0" id="equity">--</div>
+            <div style="font-size:13px; color:#888; margin-bottom:20px">现金：<span id="balance" style="color:#fff">--</span></div>
+            <ul id="pos-list"></ul>
+        </div>
+    </div>
+
+    <script>
+        let ws, chart, current = "上证指数";
+        
+        function connect() {
+            const ip = document.getElementById('server-ip').value.trim();
+            const port = document.getElementById('server-port').value.trim();
+            const u = document.getElementById('user').value.trim();
+            const p = document.getElementById('pass').value.trim();
+            
+            if(!ip || !port || !u || !p) return alert("请完整填写连接参数");
+
+            // 构造动态地址：ws://IP:PORT/ws
+            const wsUrl = `ws://${ip}:${port}/ws`;
+            
+            try {
+                ws = new WebSocket(wsUrl);
+                ws.onopen = () => {
+                    ws.send(JSON.stringify({username: u, password: p}));
+                    document.getElementById('login-box').style.display='none';
+                    initChart();
+                };
+                ws.onmessage = (e) => render(JSON.parse(e.data));
+                ws.onclose = () => { alert("连接已断开，请确认服务器已启动并放行相应端口"); location.reload(); };
+                ws.onerror = () => { alert("连接失败：无法访问 " + wsUrl); };
+            } catch (err) {
+                alert("连接初始化异常: " + err);
+            }
+        }
+
+        // 下单逻辑、渲染逻辑、图表初始化逻辑与之前 v5.4 保持完全一致，此处略
+        function trade(side) { if(ws?.readyState === 1) ws.send(JSON.stringify({type:'order', asset:current, side:side})); }
+        function switchAsset() { current = document.getElementById('asset').value; }
+        function render(data) {
+            if(!data.assets) return;
+            document.getElementById('time').innerText = data.time;
+            document.getElementById('session').innerText = "第 " + String(data.loop).padStart(6, '0') + " 交易日";
+            document.getElementById('username').innerText = "账户：" + data.account.username;
+            const a = data.assets[current];
+            const lastHero = document.getElementById('last-p');
+            lastHero.innerText = a.price;
+            lastHero.style.color = a.history[a.history.length-1] >= a.history[a.history.length-2] ? "var(--up)" : "var(--down)";
+            document.getElementById('equity').innerText = "Σ " + Number(data.account.equity).toLocaleString();
+            document.getElementById('balance').innerText = Number(data.account.balance).toLocaleString();
+            document.getElementById('pos-list').innerHTML = data.account.positions.map(p => `<li class="pos-grid"><span style="color:#fff">${p.name}</span><span style="color:#666">${p.avg}<br>${p.curr}</span><span style="color:${p.qty>0?'var(--up)':'var(--down)'}">${p.qty>0?'+':''}${p.qty}</span><span style="color:${p.pnl>=0?'var(--up)':'var(--down)'}">${Number(p.pnl).toLocaleString()}</span></li>`).join('');
+            document.getElementById('ranks').innerHTML = data.rankings.map((r, i) => `<div class="rank-row ${i<3?'color:gold':''}"><span>NO.${i+1} ${r.username}</span><span>${Number(r.equity).toLocaleString()}</span></div>`).join('');
+            document.getElementById('logs').innerHTML = data.account.logs.map(l => `<li style="border-bottom:1px solid #1a1a1a; padding:2px 0;">${l}</li>`).join('');
+            chart.data.datasets[0].data = a.history; chart.update('none');
+        }
+        function initChart() {
+            chart = new Chart(document.getElementById('chart').getContext('2d'), {
+                type: 'line',
+                data: { labels: Array(60).fill(''), datasets: [{ data: [], borderColor: '#00aaff', borderWidth: 2, pointRadius: 0, fill: true, backgroundColor: 'rgba(0,170,255,0.05)', tension: 0.2 }] },
+                options: { animation: false, scales: { x: { display: false }, y: { grid: { color: '#1a1a1a' }, position: 'right' } }, plugins: { legend: { display: false } } }
+            });
+        }
+    </script>
+</body>
+</html>
